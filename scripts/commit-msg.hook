@@ -536,9 +536,13 @@ if chinese_chars:
     add_warning 1 "Commit message appears to be written in Chinese: $CHINESE_TEXT"
   fi
 
+  # sed -E has no portable \b, so match the characters around the hash and put
+  # them back. "_commit" keeps a second pass from taking the next word as a hash.
+  COMMIT_HASH="s/(^|[^[:alnum:]_])commit[[:space:]]+[0-9a-fA-F]{7,40}([^[:alnum:]_]|$)/\1_commit\2/g"
+
   MSG_FOR_SPELLCHECK_LINE_FINDING=$(echo "$FULL_COMMIT_MSG_WITH_SPACE" | sed -E \
     -e "s/(['\"][^'\"]*['\"])//g" \
-    -e "s/\bcommit[[:space:]]+[0-9a-fA-F]{7,40}\b/commit/g" \
+    -e "$COMMIT_HASH" -e "$COMMIT_HASH" \
     -e "/^  /d")
   MSG_FOR_SPELLCHECK=$(echo "$MSG_FOR_SPELLCHECK_LINE_FINDING" | sed '/^[[:space:]]*$/d')
 
