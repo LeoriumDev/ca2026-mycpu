@@ -54,7 +54,7 @@ class Repo:
 
     def run(self, *argv, **kw):
         return subprocess.run(argv, cwd=self.dir, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True, **kw)
+                              stderr=subprocess.PIPE, text=True, errors="replace", **kw)
 
     def git(self, *args, **kw):
         return self.run("git", *args, **kw)
@@ -68,7 +68,7 @@ class Repo:
         self.write("f", f"line {len(os.listdir(self.dir))} {self.git('rev-parse', 'HEAD').stdout[:7]}\n")
         self.git("add", "f")
         path = os.path.join(self.dir, ".msg")
-        with open(path, "w") as f:
+        with open(path, "wb" if isinstance(message, bytes) else "w") as f:
             f.write(message)
         off = [] if hooks else ["-c", "core.hooksPath=/dev/null"]
         return self.git(*off, "commit", "-q", *flags, "-F", path)
@@ -116,6 +116,21 @@ class MessageRulesTest(HookTest):
                 self.assertIn(fragment, c.stdout + c.stderr)
                 self.assertEqual(r.git("rev-parse", "HEAD").stdout.strip(), r.base, "nothing was committed")
 
+    def test_a_latin1_byte_leaves_the_abusive_language_check_on(self):
+        r = self.repo()
+        r.env["LC_ALL"] = "C.UTF-8"
+        c = r.commit(b"Add a line to the file\n\nThe caf\xe9 menu is short.\nThe other menu is damn long.\n")
+        self.assertNotEqual(c.returncode, 0)
+        self.assertIn("Avoid using abusive words", c.stdout + c.stderr)
+
+    def test_a_latin1_byte_leaves_the_chinese_check_on(self):
+        r = self.repo()
+        # force strict decoding: Python 3.15's UTF-8 mode reads the byte anyway, and the test must fail without the hook's own PYTHONIOENCODING
+        r.env.update(LC_ALL="C.UTF-8", PYTHONIOENCODING="utf-8:strict")
+        c = r.commit(b"Add a line to the file\n\nPrint \"caf\xe9\" in the French version.\n" + "Show the label \"\u4e2d\u6587\" in the menu.\n".encode())
+        self.assertNotEqual(c.returncode, 0)
+        self.assertIn("appears to be written in Chinese", c.stdout + c.stderr)
+
     def test_the_stored_message_is_checked_with_the_same_rules(self):
         r = self.repo()
         self.assertEqual(r.commit(GOOD).returncode, 0)
@@ -147,9 +162,25 @@ class SpellingTest(HookTest):
     def test_correct_words_pass(self):
         subject = "Add a line to the file"
         cases = [
+            # aspell rejects Verilator's on every dictionary (Verilator is only
+            # in aspell-pws) and the other possessives on aspell-en 2026.02.25
+            ("possessives of known words", "Follow Verilator's warning in the file\n\nChisel's output and the task's tests follow the question's wording.\n"),
+            ("a quoted span", subject + "\n\nThe line quotes 'chnages' and \"teh\" from the task's text.\n"),
+            ("a possessive with a typographic apostrophe", subject + "\n\nFollow Verilator\u2019s warning in the file.\n"),
+            ("a possessive at the end of a line", subject + "\n\nThe output follows Verilator's\nrules of the file.\n"),
+            ("a quoted span at the start of a line", subject + "\n\n'teh' starts the line of the file.\n"),
+            ("a possessive inside a quoted span", subject + "\n\nThe line quotes 'the hook's tset' from the file.\n"),
+            ("two quoted spans one character apart", subject + "\n\nRename the 'foo' 'teh' entries in the table.\n"),
+            ("a quoted span next to em dashes", subject + "\n\nA step\u2014'teh'\u2014is quoted in the file.\n"),
+            ("a quoted span before a no-break space", subject + "\n\nThe line quotes 'teh'\u00a0from the file.\n"),
+            ("two file names joined by an em dash", subject + "\n\nRename trace.vcd\u2014wave.fst in the test.\n"),
+            ("a contraction inside a quoted span", subject + "\n\nThe example says 'don't chnages' in the file.\n"),
+            ("a word with two apostrophes inside a quoted span", subject + "\n\nThe example says 'wouldn't've chnages' in the file.\n"),
             # aspell rejects deadbeef and cafebabe, so a hash left in the text
             # fails the commit
             ("two commit hashes one character apart", subject + "\n\nIt reverts commit deadbeef1/commit cafebabe2 of the file.\n"),
+            ("a possessive after a commit hash that ends in a digit", subject + "\n\nIt reverts commit cd96c47's changes to the file.\n"),
+            ("a typographic possessive after a commit hash that ends in a digit", subject + "\n\nIt reverts commit cd96c47\u2019s changes to the file.\n"),
         ]
         for what, message in cases:
             with self.subTest(what):
@@ -159,20 +190,44 @@ class SpellingTest(HookTest):
     def test_each_misspelling_is_reported(self):
         subject = "Add a line to the file"
         cases = [
+            ("a misspelled possessive in the subject", "Follow questoin's wording in the file\n\nThe file gets one more line.\n", "Possible misspelled word(s): questoin"),
+            ("a misspelled possessive in the body", subject + "\n\nThe line follows the questoin's wording.\n", "non-American English words: questoin"),
+            ("a typo between two possessives", subject + "\n\nThe question's prediction and the defualt's results.\n", "non-American English words: defualt"),
+            ("a typo in the words between two possessives", subject + "\n\nThe default's value chnages the question's wording.\n", "non-American English words: chnages"),
+            ("a typo after a possessive with a letter outside ASCII", subject + "\n\nThe caf\u00e9's chnages affect users' files.\n", "non-American English words: chnages"),
+            ("a typo between two contractions", subject + "\n\nThe line doesn't chnage what the file isn't.\n", "non-American English words: chnage"),
+            ("a typo between 's and a contraction", subject + "\n\nDrop the 's of a word and teh typo, don't keep it.\n", "non-American English words: teh"),
             ("a typo run on from a hash of hex letters", subject + "\n\nIt reverts commit defacedtpyo of the file.\n", "non-American English words: defacedtpyo"),
             ("a typo run on from a hash with digits", subject + "\n\nIt reverts commit 1a2b3c4tpyo of the file.\n", "non-American English words: tpyo"),
             ("a typo after a commit hash", subject + "\n\nIn commit 2fa9cfd feedbac from the hook went to the wrong file.\n", "non-American English words: feedbac"),
+            ("a typo after the possessive of commit", subject + "\n\nThe commit's feedbac is clear.\n", "non-American English words: feedbac"),
+            ("a typo after the typographic possessive of commit", subject + "\n\nThe commit\u2019s feedbac is clear.\n", "non-American English words: feedbac"),
             ("a typo after recommit", subject + "\n\nPlease recommit feedbac today.\n", "non-American English words: feedbac"),
+            ("a typo after commit with a letter outside ASCII before it", subject + "\n\nFix \u00e9commit feedbac today.\n", "non-American English words: feedbac"),
+            ("a typo after a quoted span and two spaces", subject + "\n\n'foo'  chnages the file.\n", "non-American English words: chnages"),
         ]
         for what, message, fragment in cases:
             with self.subTest(what):
                 r = self.repo()
                 c = r.commit(message)
                 self.assertNotEqual(c.returncode, 0, what)
-                # "$": the line must end after the word, so a warning that
-                # names more words than the fragment does not pass
+                # "$": the line must end after the word, so a warning that keeps
+                # the 's ("questoin's") does not pass as "questoin"
                 self.assertRegex(c.stdout + c.stderr, re.compile(re.escape(fragment) + "$", re.M))
                 self.assertEqual(r.git("rev-parse", "HEAD").stdout.strip(), r.base, "nothing was committed")
+
+    def test_a_typo_after_an_indented_line_is_shown_on_its_line(self):
+        c = self.repo().commit("Add a line to the file\n\nThe file gets one more line:\n\n  exmaple\nThe line has a tpyo in it.\n")
+        self.assertNotEqual(c.returncode, 0)
+        self.assertRegex(c.stdout + c.stderr, re.compile(r"^The line has a tpyo in it\..*\[line 6\]", re.M))
+        self.assertNotIn("exmaple", c.stdout + c.stderr)
+
+    def test_a_latin1_byte_leaves_the_body_checked(self):
+        r = self.repo()
+        r.env["LC_ALL"] = "C.UTF-8"
+        c = r.commit(b"Add a line to the file\n\nThe caf\xe9 menu is short.\nThe line has a tpyo in it.\n")
+        self.assertNotEqual(c.returncode, 0)
+        self.assertRegex(c.stdout + c.stderr, re.compile(r"^The line has a tpyo in it\..*\[line 4\]", re.M))
 
 
 class ChangeIdTest(HookTest):

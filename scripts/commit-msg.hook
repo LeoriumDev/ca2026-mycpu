@@ -265,6 +265,12 @@ changed_files() {
   fi
 }
 
+# Drop 's or ’s after a letter, so aspell checks the word before it. LC_ALL=C
+# keeps sed from stopping at bytes that are not valid UTF-8.
+strip_possessives() {
+  LC_ALL=C sed -E "s/([[:alpha:]])('|’)s([^[:alnum:]]|$)/\1\3/g"
+}
+
 # Validate the contents of the commmit msg agains the good commit guidelines.
 validate_commit_message() {
   # reset warnings
@@ -298,7 +304,7 @@ validate_commit_message() {
   if [ -z "$ASPELL" ]; then
     echo "commit-msg: aspell (with its English dictionary) is not installed: the spelling is not checked" >&2
   else
-    MISSPELLED_WORDS=$(echo "${COMMIT_MSG_LINES[0]}" | "$ASPELL" --lang=en --list --home-dir="$SCRIPTS_DIR" --personal=aspell-pws)
+    MISSPELLED_WORDS=$(echo "${COMMIT_MSG_LINES[0]}" | strip_possessives | "$ASPELL" --lang=en --list --home-dir="$SCRIPTS_DIR" --personal=aspell-pws)
     if [ -n "$MISSPELLED_WORDS" ]; then
       add_warning 1 "Possible misspelled word(s): $MISSPELLED_WORDS"
     fi
@@ -493,9 +499,9 @@ validate_commit_message() {
   # 12. Avoid abusive language in commit message content
 
   # Remove comment lines, trailer lines, and URLs.
-  FULL_COMMIT_MSG_WITH_SPACE=$(sed '/^[[:space:]]*#/d' "$COMMIT_MSG_FILE" | \
-                               sed -E "/$TRAILER_REGEX/d" | sed -E "s@${URL_REGEX#^}@@g")
-  FULL_COMMIT_MSG=$(echo "$FULL_COMMIT_MSG_WITH_SPACE" | sed '/^[[:space:]]*$/d')
+  FULL_COMMIT_MSG_WITH_SPACE=$(LC_ALL=C sed '/^[[:space:]]*#/d' "$COMMIT_MSG_FILE" | \
+                               LC_ALL=C sed -E "/$TRAILER_REGEX/d" | LC_ALL=C sed -E "s@${URL_REGEX#^}@@g")
+  FULL_COMMIT_MSG=$(echo "$FULL_COMMIT_MSG_WITH_SPACE" | LC_ALL=C sed '/^[[:space:]]*$/d')
 
   # Extended list of abusive words (case-insensitive). Adjust the list as
   # needed.
@@ -510,7 +516,7 @@ validate_commit_message() {
   # matches Chinese CJK Unified Ideographs range. Use proper UTF-8 handling to
   # avoid false positives with Unicode symbols like ✓ and ✗.
   if command -v python3 >/dev/null 2>&1; then
-    CHINESE_TEXT=$(echo "$FULL_COMMIT_MSG" | python3 -c "
+    CHINESE_TEXT=$(echo "$FULL_COMMIT_MSG" | PYTHONIOENCODING=utf-8:surrogateescape python3 -c "
 import sys, re
 text = sys.stdin.read()
 chinese_chars = re.findall(r'[\u4e00-\u9fff]', text)
@@ -536,15 +542,31 @@ if chinese_chars:
     add_warning 1 "Commit message appears to be written in Chinese: $CHINESE_TEXT"
   fi
 
+  # Under LC_ALL=C, [:alnum:] does not match the bytes of letters such as é, so
+  # count every byte outside ASCII as part of a word.
+  HIGH_BYTES=$'\x80-\xff'
+
+  # Em dash, en dash, ellipsis and no-break space are punctuation, not letters:
+  # next to a quote, turn them into a space so it still opens or closes a span.
+  UNICODE_GAP=$'(\xe2\x80[\x93\x94\xa6]|\xc2\xa0)'
+
+  # Text in single quotes. An apostrophe between two letters, as in don't, does
+  # not open or close it.
+  SINGLE_QUOTED_SPAN="s/(^|[^[:alnum:]_${HIGH_BYTES}])'([^']|[[:alpha:]]('[[:alpha:]])+)*'([^[:alnum:]_${HIGH_BYTES}]?'([^']|[[:alpha:]]('[[:alpha:]])+)*')*([^[:alnum:]_${HIGH_BYTES}]|$)/\1\7/g"
+
   # sed -E has no portable \b, so match the characters around the hash and put
   # them back. "_commit" keeps a second pass from taking the next word as a hash.
-  COMMIT_HASH="s/(^|[^[:alnum:]_])commit[[:space:]]+[0-9a-fA-F]{7,40}([^[:alnum:]_]|$)/\1_commit\2/g"
+  COMMIT_HASH="s/(^|[^[:alnum:]_${HIGH_BYTES}])commit[[:space:]]+[0-9a-fA-F]{7,40}('s|’s)?([^[:alnum:]_${HIGH_BYTES}]|$)/\1_commit\3/g"
 
-  MSG_FOR_SPELLCHECK_LINE_FINDING=$(echo "$FULL_COMMIT_MSG_WITH_SPACE" | sed -E \
-    -e "s/(['\"][^'\"]*['\"])//g" \
-    -e "$COMMIT_HASH" -e "$COMMIT_HASH" \
-    -e "/^  /d")
-  MSG_FOR_SPELLCHECK=$(echo "$MSG_FOR_SPELLCHECK_LINE_FINDING" | sed '/^[[:space:]]*$/d')
+  # COMMIT_HASH runs before strip_possessives: in "the commit's feedbac", the 's
+  # keeps the typo, which has only hex digits, from being removed as a hash.
+  MSG_FOR_SPELLCHECK_LINE_FINDING=$(echo "$FULL_COMMIT_MSG_WITH_SPACE" | \
+    LC_ALL=C sed -E -e "$COMMIT_HASH" -e "$COMMIT_HASH" | strip_possessives | LC_ALL=C sed -E \
+    -e "s/^  .*//" \
+    -e "s/\"[^\"]*\"//g" \
+    -e "s/$UNICODE_GAP'/ '/g" -e "s/'$UNICODE_GAP/' /g" \
+    -e "$SINGLE_QUOTED_SPAN")
+  MSG_FOR_SPELLCHECK=$(echo "$MSG_FOR_SPELLCHECK_LINE_FINDING" | LC_ALL=C sed '/^[[:space:]]*$/d')
 
   # Use aspell to list misspelled words according to American English, ignoring
   # quoted text.
