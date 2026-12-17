@@ -7,7 +7,8 @@ makes real commits, so what is tested is what a contributor gets: the rules of t
 (the seven rules of https://cbea.ms/git-commit/), the same rules on a stored commit, the Change-Id
 that a squash leaves several of, the advice after a rewrite, the guard of post-commit during a
 rebase, the file names that pre-commit refuses (also where wc pads its count, as on macOS), what
-prepare-commit-msg writes, the installer, and the check of the prerequisites.
+prepare-commit-msg writes, the installer, and the check of the prerequisites. SpellingTest checks
+which words the spell check skips and which it reports.
 """
 
 import os
@@ -132,6 +133,44 @@ class MessageRulesTest(HookTest):
     def test_a_missing_commit_is_an_error(self):
         r = self.repo()
         self.assertEqual(r.run("scripts/commit-msg.hook", "--stored", "deadbeef").returncode, 2)
+
+
+class SpellingTest(HookTest):
+    def setUp(self):
+        aspell = shutil.which("aspell")
+        if not aspell:
+            self.skipTest("aspell is not installed")
+        dicts = subprocess.run([aspell, "dump", "dicts"], capture_output=True, text=True).stdout.split()
+        if "en" not in dicts:
+            self.skipTest("aspell has no English dictionary")
+
+    def test_correct_words_pass(self):
+        subject = "Add a line to the file"
+        cases = [
+            # aspell rejects deadbeef and cafebabe, so a hash left in the text
+            # fails the commit
+            ("two commit hashes one character apart", subject + "\n\nIt reverts commit deadbeef1/commit cafebabe2 of the file.\n"),
+        ]
+        for what, message in cases:
+            with self.subTest(what):
+                c = self.repo().commit(message)
+                self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+
+    def test_each_misspelling_is_reported(self):
+        subject = "Add a line to the file"
+        cases = [
+            ("a typo run on from a hash of hex letters", subject + "\n\nIt reverts commit defacedtpyo of the file.\n", "non-American English words: defacedtpyo"),
+            ("a typo run on from a hash with digits", subject + "\n\nIt reverts commit 1a2b3c4tpyo of the file.\n", "non-American English words: tpyo"),
+        ]
+        for what, message, fragment in cases:
+            with self.subTest(what):
+                r = self.repo()
+                c = r.commit(message)
+                self.assertNotEqual(c.returncode, 0, what)
+                # "$": the line must end after the word, so a warning that
+                # names more words than the fragment does not pass
+                self.assertRegex(c.stdout + c.stderr, re.compile(re.escape(fragment) + "$", re.M))
+                self.assertEqual(r.git("rev-parse", "HEAD").stdout.strip(), r.base, "nothing was committed")
 
 
 class ChangeIdTest(HookTest):
