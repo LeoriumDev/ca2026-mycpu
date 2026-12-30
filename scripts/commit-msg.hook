@@ -414,8 +414,8 @@ validate_commit_message() {
 
   # Count non-comment, non-blank lines, excluding lines that match the trailer
   # regex.
-  NON_COMMENT_COUNT=$(sed '/^[[:space:]]*#/d;/^[[:space:]]*$/d' "${COMMIT_MSG_FILE}" | \
-                      sed -E "/$TRAILER_REGEX/d" | wc -l | xargs)
+  NON_COMMENT_COUNT=$(LC_ALL=C sed '/^[[:space:]]*#/d;/^[[:space:]]*$/d' "${COMMIT_MSG_FILE}" | \
+                      LC_ALL=C sed -E "/$TRAILER_REGEX/d" | wc -l | xargs)
 
   # If a hardware, simulator or program source is modified and the commit message is oversimplified,
   # forbid generic subjects.
@@ -435,7 +435,7 @@ validate_commit_message() {
 
   # 10. Disallow backticks anywhere in the commit message.
 
-  if sed '/^[[:space:]]*#/d;/^[[:space:]]*$/d' "${COMMIT_MSG_FILE}" | grep -q "\`"; then
+  if LC_ALL=C sed '/^[[:space:]]*#/d;/^[[:space:]]*$/d' "${COMMIT_MSG_FILE}" | LC_ALL=C grep -q "\`"; then
     add_warning 1 "Avoid using backticks in commit messages"
   fi
 
@@ -455,14 +455,14 @@ validate_commit_message() {
   # Blank out comments, and trailers below the subject, to keep line numbers.
   # Remove URLs, even with an apostrophe (Amdahl's_law). Leave " -" before any
   # other single quote, so that it can open a quotation or be part of 's.
-  FULL_COMMIT_MSG=$(sed -E -e 's/^[[:space:]]*#.*//' -e "1!s/$TRAILER_REGEX.*//" \
+  FULL_COMMIT_MSG=$(LC_ALL=C sed -E -e 's/^[[:space:]]*#.*//' -e "1!s/$TRAILER_REGEX.*//" \
                     -e "s@(${URL_REGEX#^}[[:alnum:]])'[[:alnum:]_]@\1@g" \
                     -e "s@${URL_REGEX#^}'@ -'@g" -e "s@${URL_REGEX#^}@@g" "$COMMIT_MSG_FILE")
 
   # Extended list of abusive words (case-insensitive). Adjust the list as
   # needed.
   ABUSIVE_WORDS_REGEX='\b(fuck|fucking|dick|shit|bitch|asshole|cunt|motherfucker|damn|crap|dumbass|piss)\b'
-  if echo "$FULL_COMMIT_MSG" | grep -Eiq "$ABUSIVE_WORDS_REGEX"; then
+  if echo "$FULL_COMMIT_MSG" | LC_ALL=C grep -Eiq "$ABUSIVE_WORDS_REGEX"; then
     add_warning 1 "Commit message contains inappropriate language. Avoid using abusive words"
   fi
 
@@ -472,7 +472,7 @@ validate_commit_message() {
   # matches Chinese CJK Unified Ideographs range. Use proper UTF-8 handling to
   # avoid false positives with Unicode symbols like ✓ and ✗.
   if command -v python3 >/dev/null 2>&1; then
-    CHINESE_TEXT=$(echo "$FULL_COMMIT_MSG" | python3 -c "
+    CHINESE_TEXT=$(echo "$FULL_COMMIT_MSG" | PYTHONIOENCODING=utf-8:surrogateescape python3 -c "
 import sys, re
 text = sys.stdin.read()
 chinese_chars = re.findall(r'[\u4e00-\u9fff]', text)
@@ -531,7 +531,7 @@ if chinese_chars:
       -e "$COMMIT_HASH" \
       -e "s/^/^/" | \
       "$ASPELL" -a --mode=url --dont-suggest --lang=en --encoding=utf-8 --home-dir="$SCRIPTS_DIR" --personal=aspell-pws | \
-      awk '/^$/ { line++ } /^[#?]/ { print line + 1, $2 }') || {
+      LC_ALL=C awk '/^$/ { line++ } /^[#?]/ { print line + 1, $2 }') || {
       MISSPELLED_WORDS=
       echo "commit-msg: aspell, sed or awk failed: the spelling is not checked" >&2
     }
@@ -581,7 +581,7 @@ MSG="$1"
 # log` agree on what a trailer is. The post-commit hook repairs the cases this
 # guess gets wrong (an amend with -m or -F).
 add_change_id() {
-  clean_message=`sed -e '
+  clean_message=`LC_ALL=C sed -e '
     /^diff --git .*/{
       s///
       q
@@ -594,21 +594,27 @@ add_change_id() {
     return
   fi
 
-  old=`grep -i '^Change-Id:' "$MSG" | tail -n 1 | sed 's/^[^:]*:[[:space:]]*//'`
+  old=`grep -ai '^Change-Id:' "$MSG" | tail -n 1 | sed 's/^[^:]*:[[:space:]]*//'`
   # A squash or a fixup leaves the Change-Ids of the commits it joins in the message:
   # exactly one remains, the new link of the chain, and the hook says so.
-  count=`grep -ci '^Change-Id:' "$MSG"`
+  count=`grep -aci '^Change-Id:' "$MSG"`
   if [ "$count" -gt 1 ]
   then
     echo "commit-msg: $count Change-Id trailers (a squash?) were consolidated into one: the link of this commit" >&2
   fi
   id=`"$SCRIPTS_DIR/chain.sh" id "$old"` || exit 1
 
+  # Without -a, grep can drop a line with an invalid byte, and the whole text if
+  # it has a NUL byte.
   T="$MSG.tmp.$$"
-  sed -e '/^# -* >8 -*$/,$d' -e '/^diff --git /,$d' "$MSG" |
-    grep -vi '^Change-Id:' | git stripspace --strip-comments |
+  LC_ALL=C sed -e '/^# -* >8 -*$/,$d' -e '/^diff --git /,$d' "$MSG" |
+    grep -avi '^Change-Id:' | git stripspace --strip-comments |
     git interpret-trailers --trailer "Change-Id: I$id" > "$T" &&
-    mv "$T" "$MSG" || rm -f "$T"
+    [ "${PIPESTATUS[*]}" = "0 0 0 0" ] && mv "$T" "$MSG" || {
+      rm -f "$T"
+      echo "commit-msg: could not add the Change-Id; the message is still in $MSG" >&2
+      exit 1
+    }
 }
 
 # It's showtime.

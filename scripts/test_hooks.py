@@ -70,7 +70,7 @@ class Repo:
         self.git("add", "f")
         path = os.path.join(self.dir, ".msg")
         with open(path, "wb") as f:
-            f.write(message.encode())
+            f.write(message if isinstance(message, bytes) else message.encode())
         off = [] if hooks else ["-c", "core.hooksPath=/dev/null"]
         return self.git(*off, "commit", "-q", *flags, "-F", path)
 
@@ -116,6 +116,30 @@ class MessageRulesTest(HookTest):
                 self.assertNotEqual(c.returncode, 0, what)
                 self.assertIn(fragment, c.stdout + c.stderr)
                 self.assertEqual(r.git("rev-parse", "HEAD").stdout.strip(), r.base, "nothing was committed")
+
+    def test_a_latin1_byte_leaves_the_abusive_language_check_on(self):
+        for body in (b"The caf\xe9 menu is damn long.\n", b"The caf\xe9 menu is short.\nThe other menu is damn long.\n"):
+            with self.subTest(body):
+                r = self.repo()
+                r.env["LC_ALL"] = "C.UTF-8"
+                c = r.commit(b"Add a line to the file\n\n" + body)
+                self.assertNotEqual(c.returncode, 0)
+                self.assertIn("Avoid using abusive words", c.stdout + c.stderr)
+
+    def test_a_latin1_byte_leaves_the_backtick_check_on(self):
+        r = self.repo()
+        r.env["LC_ALL"] = "C.UTF-8"
+        c = r.commit(b"Add a line to the file\n\nThe caf\xe9 `menu` is short.\n")
+        self.assertNotEqual(c.returncode, 0)
+        self.assertIn("Avoid using backticks", c.stdout + c.stderr)
+
+    def test_a_latin1_byte_leaves_the_chinese_check_on(self):
+        r = self.repo()
+        # force strict decoding: Python 3.15's UTF-8 mode reads the byte anyway, and the test must fail without the hook's own PYTHONIOENCODING
+        r.env.update(LC_ALL="C.UTF-8", PYTHONIOENCODING="utf-8:strict")
+        c = r.commit(b"Add a line to the file\n\nPrint \"caf\xe9\" in the French version.\n" + "Show the label \"\u4e2d\u6587\" in the menu.\n".encode())
+        self.assertNotEqual(c.returncode, 0)
+        self.assertIn("appears to be written in Chinese", c.stdout + c.stderr)
 
     def test_the_stored_message_is_checked_with_the_same_rules(self):
         r = self.repo()
@@ -254,8 +278,47 @@ class SpellingTest(HookTest):
         c = r.commit("Add a line to the file\n\nThe line doesn\u2019t end in the file.\n")
         self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
 
+    def test_a_latin1_byte_leaves_the_body_checked(self):
+        # aspell takes \xc1\xb4 for a letter and prints it, and there macOS awk needs LC_ALL=C
+        for line in (b"The caf\xe9 menu is short.", b"The caf\xe9 menu lists \xc1\xb4eh."):
+            with self.subTest(line):
+                r = self.repo()
+                r.env["LC_ALL"] = "C.UTF-8"
+                c = r.commit(b"Add a line to the file\n\n" + line + b"\nThe line has a tpyo in it.\n")
+                self.assertNotEqual(c.returncode, 0)
+                self.assertRegex(c.stdout + c.stderr, re.compile(r"^The line has a tpyo in it\..*\[line 4\]", re.M))
+
 
 class ChangeIdTest(HookTest):
+    def test_a_latin1_byte_keeps_the_whole_message(self):
+        r = self.repo()
+        r.env["LC_ALL"] = "C.UTF-8"
+        # a change to a source file needs a body, so the hook has to count these lines too
+        os.makedirs(os.path.join(r.dir, "software"))
+        r.write("software/x.c", "int x;\n")
+        r.git("add", "software/x.c")
+        c = r.commit(b"Add a line to the file\n\nPrint \"caf\xe9\" in the menu.\nKeep this line of the file.\n")
+        self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+        # git stores the Latin-1 byte as UTF-8
+        self.assertRegex(r.message(), "\nPrint \"caf\u00e9\" in the menu.\nKeep this line of the file.\n\nChange-Id: ")
+        self.assertEqual(r.commit(b"fixup! Print \"caf\xe9\" in the menu\n").returncode, 0)
+        self.assertRegex(r.message(), "^fixup! Print \"caf\u00e9\" in the menu\n\nChange-Id: ")
+
+    def test_a_failed_step_refuses_the_commit(self):
+        r = self.repo()
+        bin_dir = tempfile.mkdtemp(prefix="hooktest.bin.")
+        self.addCleanup(shutil.rmtree, bin_dir, True)
+        sed = os.path.join(bin_dir, "sed")
+        with open(sed, "w") as f:
+            f.write('#!/bin/sh\n"%s" "$@"\nexit 1\n' % shutil.which("sed"))  # does its work and then fails
+        os.chmod(sed, 0o755)
+        r.env["PATH"] = bin_dir + os.pathsep + r.env["PATH"]
+        c = r.commit(GOOD)
+        self.assertNotEqual(c.returncode, 0)
+        self.assertIn("could not add the Change-Id", c.stderr)
+        with open(os.path.join(r.dir, ".git", "COMMIT_EDITMSG")) as f:
+            self.assertEqual(f.read(), GOOD, "the message is left as it is")
+
     def test_a_squash_message_with_several_change_ids_keeps_one(self):
         r = self.repo()
         two = GOOD + "\nChange-Id: I" + "1" * 40 + "\nChange-Id: I" + "2" * 40 + "\n"
