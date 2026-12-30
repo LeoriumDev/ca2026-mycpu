@@ -116,41 +116,6 @@ read_commit_message() {
   done < "$COMMIT_MSG_FILE"
 }
 
-# Get positions (line, column) for each target word in a multiline string.
-# Output format: "target: line"
-get_all_match_positions() {
-  local text="$1"
-  local targets="$2"
-  local start_line=1
-  local start_col=1
-
-  while IFS= read -r target; do
-    # search for the target string
-    local result
-    result=$(
-      awk -v t="$target" -v sl="$start_line" -v sc="$start_col" '{
-        if (NR < sl) next
-        pos = index(NR == sl ? substr($0, sc) : $0, t)
-        if (pos) {
-          print NR, (NR == sl ? pos + sc - 1 : pos)
-          exit
-        }
-      }' <<< "$text"
-    )
-
-    # skip if the target is not found
-    [ -z "$result" ] && continue
-
-    # output and update states
-    local line col
-    read -r line col <<< "$result"
-    echo "$target: $line"
-    start_line="$line"
-    start_col=$((col + 1))
-
-  done <<< "$targets"
-}
-
 KNOWN_TRAILERS_BY=(
   'Signed-off-by'
   'Reviewed-by'
@@ -290,18 +255,13 @@ validate_commit_message() {
     COMMIT_SUBJECT_TO_PROCESS=$COMMIT_SUBJECT
   fi
 
-  # 0. Check spelling, when aspell and its English dictionary are there
+  # 0. Look for aspell and its English dictionary, which check 13 needs
   ASPELL=$(command -v aspell || true)
   if [ -n "$ASPELL" ] && ! "$ASPELL" dump dicts 2>/dev/null | grep -qx en; then
     ASPELL=
   fi
   if [ -z "$ASPELL" ]; then
     echo "commit-msg: aspell (with its English dictionary) is not installed: the spelling is not checked" >&2
-  else
-    MISSPELLED_WORDS=$(echo "${COMMIT_MSG_LINES[0]}" | "$ASPELL" --lang=en --list --home-dir="$SCRIPTS_DIR" --personal=aspell-pws)
-    if [ -n "$MISSPELLED_WORDS" ]; then
-      add_warning 1 "Possible misspelled word(s): $MISSPELLED_WORDS"
-    fi
   fi
 
   # 1. Separate subject from body with a blank line
@@ -492,10 +452,10 @@ validate_commit_message() {
 
   # 12. Avoid abusive language in commit message content
 
-  # Remove comment lines, trailer lines, and URLs.
-  FULL_COMMIT_MSG_WITH_SPACE=$(sed '/^[[:space:]]*#/d' "$COMMIT_MSG_FILE" | \
-                               sed -E "/$TRAILER_REGEX/d" | sed -E "s@${URL_REGEX#^}@@g")
-  FULL_COMMIT_MSG=$(echo "$FULL_COMMIT_MSG_WITH_SPACE" | sed '/^[[:space:]]*$/d')
+  # Blank out comments, and trailers below the subject, to keep line numbers.
+  # Remove URLs.
+  FULL_COMMIT_MSG=$(sed -E -e 's/^[[:space:]]*#.*//' -e "1!s/$TRAILER_REGEX.*//" \
+                    -e "s@${URL_REGEX#^}@@g" "$COMMIT_MSG_FILE")
 
   # Extended list of abusive words (case-insensitive). Adjust the list as
   # needed.
@@ -536,17 +496,22 @@ if chinese_chars:
     add_warning 1 "Commit message appears to be written in Chinese: $CHINESE_TEXT"
   fi
 
-  MSG_FOR_SPELLCHECK_LINE_FINDING=$(echo "$FULL_COMMIT_MSG_WITH_SPACE" | sed -E \
-    -e "s/(['\"][^'\"]*['\"])//g" \
-    -e "s/\bcommit[[:space:]]+[0-9a-fA-F]{7,40}\b/commit/g" \
-    -e "/^  /d")
-  MSG_FOR_SPELLCHECK=$(echo "$MSG_FOR_SPELLCHECK_LINE_FINDING" | sed '/^[[:space:]]*$/d')
-
   # Use aspell to list misspelled words according to American English, ignoring
   # quoted text.
   MISSPELLED_WORDS=
   if [ -n "$ASPELL" ]; then
-    MISSPELLED_WORDS=$(echo "$MSG_FOR_SPELLCHECK" | "$ASPELL" --lang=en --list --home-dir="$SCRIPTS_DIR" --personal=aspell-pws)
+    # Per line, aspell -a prints misspellings (# or ?) and an empty line, for
+    # awk to count. ^ and --mode=url keep aspell from reading commands or nroff.
+    MISSPELLED_WORDS=$(set -o pipefail; echo "$FULL_COMMIT_MSG" | sed -E \
+      -e "s/^  .*//" \
+      -e "s/(['\"][^'\"]*['\"])//g" \
+      -e "s/\bcommit[[:space:]]+[0-9a-fA-F]{7,40}\b/commit/g" \
+      -e "s/^/^/" | \
+      "$ASPELL" -a --mode=url --dont-suggest --lang=en --encoding=utf-8 --home-dir="$SCRIPTS_DIR" --personal=aspell-pws | \
+      awk '/^$/ { line++ } /^[#?]/ { print line + 1, $2 }') || {
+      MISSPELLED_WORDS=
+      echo "commit-msg: aspell, sed or awk failed: the spelling is not checked" >&2
+    }
   fi
 
   # Filter out words that are filenames in the git repository
@@ -570,23 +535,12 @@ if chinese_chars:
       } | sort -u
     )
     # Filter out repository filenames from misspelled words
-    FILTERED_MISSPELLED=""
-    while IFS= read -r word; do
+    while read -r line word; do
       # Check if the word matches any filename or file component
       if ! echo "$GIT_WORDS" | grep -qxFi "$word"; then
-        FILTERED_MISSPELLED="$FILTERED_MISSPELLED$word"$'\n'
+        add_warning "$line" "Avoid using non-American English words: $word"
       fi
     done <<< "$MISSPELLED_WORDS"
-
-    # Remove trailing newline
-    FILTERED_MISSPELLED="${FILTERED_MISSPELLED%$'\n'}"
-    if [ -n "$FILTERED_MISSPELLED" ]; then
-      results=$(get_all_match_positions "$MSG_FOR_SPELLCHECK_LINE_FINDING" "$FILTERED_MISSPELLED")
-
-      while read -r result; do
-        add_warning "${result#*:}" "Avoid using non-American English words: ${result%%:*}"
-      done <<< "$results"
-    fi
   fi
 }
 

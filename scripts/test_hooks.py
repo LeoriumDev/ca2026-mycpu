@@ -7,7 +7,7 @@ makes real commits, so what is tested is what a contributor gets: the rules of t
 (the seven rules of https://cbea.ms/git-commit/), the same rules on a stored commit, the Change-Id
 that a squash leaves several of, the advice after a rewrite, the guard of post-commit during a
 rebase, the file names that pre-commit refuses (also where wc pads its count, as on macOS), what
-prepare-commit-msg writes, the installer, and the check of the prerequisites.
+prepare-commit-msg writes, the installer, the check of the prerequisites, and the spelling check.
 """
 
 import os
@@ -25,6 +25,7 @@ FILES = [
     "repo.sh", "aspell-pws",
 ]
 GOOD = "Add a line to the file\n\nThe file gets one more line so that a test has a change to commit.\nThe line says what the change is for.\n"
+needs_aspell = unittest.skipUnless(shutil.which("aspell") and "en" in subprocess.run(["aspell", "dump", "dicts"], capture_output=True, text=True).stdout.split(), "needs aspell-en")
 
 
 class Repo:
@@ -52,8 +53,9 @@ class Repo:
             assert r.returncode == 0, r.stdout + r.stderr
 
     def run(self, *argv, **kw):
+        # start_new_session: without a terminal, the hook refuses a message instead of asking
         return subprocess.run(argv, cwd=self.dir, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True, **kw)
+                              stderr=subprocess.PIPE, text=True, start_new_session=True, **kw)
 
     def git(self, *args, **kw):
         return self.run("git", *args, **kw)
@@ -133,6 +135,68 @@ class MessageRulesTest(HookTest):
         r = self.repo()
         self.assertEqual(r.run("scripts/commit-msg.hook", "--stored", "deadbeef").returncode, 2)
 
+    def test_a_failed_aspell_is_reported(self):
+        r = self.repo()
+        bin_dir = tempfile.mkdtemp(prefix="hooktest.bin.")
+        self.addCleanup(shutil.rmtree, bin_dir, True)
+        aspell = os.path.join(bin_dir, "aspell")
+        with open(aspell, "w") as f:
+            f.write('#!/bin/sh\n[ "$1" = dump ] && echo en && exit\nprintf "@(#) fake\\n# tpyo 0\\n\\n"\nexit 1\n')  # lists the English dictionary, and reports a misspelling before it fails
+        os.chmod(aspell, 0o755)
+        r.env["PATH"] = bin_dir + os.pathsep + r.env["PATH"]
+        for check in (r.commit(GOOD), r.run("scripts/commit-msg.hook", "--stored", "HEAD")):
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+            self.assertIn("failed: the spelling is not checked", check.stderr)
+
+
+@needs_aspell
+class SpellingTest(HookTest):
+    def test_correct_words_pass(self):
+        subject = "Add a line to the file"
+        cases = [
+            ("typos in a comment and a trailer", subject + "\n\nThe file gets one more line.\n\n# exmaple\nCloses: exmaple\n"),
+            ("two double-quoted spans", subject + "\n\nRename the \"teh\" and \"tset\" entries in the table.\n"),
+            ("a quoted span in the subject", "Fix typo 'recieve' in the parser\n\nThe file gets one more line.\n"),
+        ]
+        for what, message in cases:
+            with self.subTest(what):
+                c = self.repo().commit(message)
+                self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+
+    def test_each_misspelling_is_reported(self):
+        subject = "Add a line to the file"
+        cases = [
+            ("a typo in a subject that looks like a trailer", "Closes: teh line of the file\n\nThe file gets one more line.\n", "non-American English words: teh"),
+            ("a typo after a longer name that aspell skips", subject + "\n\nOpen trace.vcd.gz in the viewer.\nThe vcd size is small.\n", "[line 4]"),
+            ("a typo after a comment and a trailer", subject + "\n\n# exmaple\nCloses: exmaple\nThe line has a tpyo in it.\n", "[line 5]"),
+            ("a typo that aspell takes for a plural", subject + "\n\nThe line names two softwares.\n", "non-American English words: softwares"),
+            ("a typo after a dot at the start of a line", subject + "\n\n.gitignroe gets one more line.\n", "non-American English words: gitignroe"),
+            ("a typo after a quoted span and two spaces", subject + "\n\n'foo'  chnages the file.\n", "non-American English words: chnages"),
+            ("a typo between two double-quoted spans", subject + "\n\nThe \"foo\" line chnages the \"bar\" line.\n", "non-American English words: chnages"),
+            ("a typo in a line that starts with one space", subject + "\n\n * The line has a tpyo in it.\n", "non-American English words: tpyo"),
+        ]
+        for what, message, fragment in cases:
+            with self.subTest(what):
+                r = self.repo()
+                c = r.commit(message)
+                self.assertNotEqual(c.returncode, 0, what)
+                # "$": the line must end after the word, so a warning that keeps
+                # the 's ("questoin's") does not pass as "questoin"
+                self.assertRegex(c.stdout + c.stderr, re.compile(re.escape(fragment) + "$", re.M))
+                self.assertEqual(r.git("rev-parse", "HEAD").stdout.strip(), r.base, "nothing was committed")
+
+    def test_a_typo_after_an_indented_line_is_shown_on_its_line(self):
+        c = self.repo().commit("Add a line to the file\n\nThe file gets one more line:\n\n  exmaple\nThe line has a tpyo in it.\n")
+        self.assertNotEqual(c.returncode, 0)
+        self.assertRegex(c.stdout + c.stderr, re.compile(r"^The line has a tpyo in it\..*\[line 6\]", re.M))
+        self.assertNotIn("exmaple", c.stdout + c.stderr)
+
+    def test_a_typographic_apostrophe_is_read_in_the_c_locale(self):
+        r = self.repo()
+        r.env["LC_ALL"] = "C"
+        c = r.commit("Add a line to the file\n\nThe line doesn\u2019t end in the file.\n")
+        self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+
 
 class ChangeIdTest(HookTest):
     def test_a_squash_message_with_several_change_ids_keeps_one(self):
@@ -158,7 +222,7 @@ class ChangeIdTest(HookTest):
         self.assertEqual(r.run("scripts/chain.sh", "verify").returncode, 0)
         self.assertIn("\nRechained: yes\n", r.message())
 
-    @unittest.skipUnless(shutil.which("aspell") and "en" in subprocess.run(["aspell", "dump", "dicts"], capture_output=True, text=True).stdout.split(), "needs aspell-en")
+    @needs_aspell
     def test_a_rechained_commit_passes_commitlog(self):
         r = self.repo()
         self.assertEqual(r.commit(GOOD, hooks=False).returncode, 0)
