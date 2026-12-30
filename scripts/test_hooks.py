@@ -154,15 +154,45 @@ class SpellingTest(HookTest):
     def test_correct_words_pass(self):
         subject = "Add a line to the file"
         cases = [
+            # aspell rejects Verilator's on every dictionary (Verilator is only
+            # in aspell-pws) and the other possessives on aspell-en 2026.02.25
+            ("possessives of known words", "Follow Verilator's warning in the file\n\nChisel's output and the task's tests follow the question's wording.\n"),
+            ("a possessive of a file name", subject + "\n\nAll of hashchain's code is in one file.\n"),
+            ("a quoted span", subject + "\n\nThe line quotes 'chnages' and \"teh\" from the task's text.\n"),
             ("typos in a comment and a trailer", subject + "\n\nThe file gets one more line.\n\n# exmaple\nCloses: exmaple\n"),
             ("two double-quoted spans", subject + "\n\nRename the \"teh\" and \"tset\" entries in the table.\n"),
             ("a quoted span in the subject", "Fix typo 'recieve' in the parser\n\nThe file gets one more line.\n"),
+            ("a possessive with a typographic apostrophe", subject + "\n\nFollow Verilator\u2019s warning in the file.\n"),
+            ("a possessive with a typographic apostrophe in the subject", "Follow Verilator\u2019s warning in the file\n\nThe file gets one more line.\n"),
+            ("a possessive at the end of a line", subject + "\n\nThe output follows Verilator's\nrules of the file.\n"),
+            ("a possessive between underscores", subject + "\n\nFollow _Verilator's_ warning in the file.\n"),
+            ("a possessive after a parenthesis", subject + "\n\nSince main()'s stack doesn't fit in '.bss', move it.\n"),
+            ("a quoted span at the start of a line", subject + "\n\n'teh' starts the line of the file.\n"),
+            ("quoted spans that start with an s", subject + "\n\nRun f('s/teh/','s/teh/',$'s/teh/',x='s/teh/',y=['s/teh/'],{'s/teh/'}).\nPrint x+'s'+'-teh' and x+'s_teh' with sed 's/teh/the/'.\n"),
+            ("a possessive inside a quoted span", subject + "\n\nThe line quotes 'the hook's tset' from the file.\n"),
+            ("two quoted spans one character apart", subject + "\n\nRename the 'foo' 'teh' entries in the table.\n"),
+            ("a quoted span next to em dashes", subject + "\n\nA step\u2014'teh'\u2014is quoted in the file.\n"),
+            ("a quoted span before a no-break space", subject + "\n\nThe line quotes 'teh'\u00a0from the file.\n"),
+            ("quoted spans next to other symbols", subject + "\n\nThe line quotes 'chnages'\u2026and 'teh'\u2192'tset',\n\U0001f389'teh' and 'tset'\uff0ctoo.\n"),
+            ("two file names joined by an em dash", subject + "\n\nRename trace.vcd\u2014wave.fst in the test.\n"),
+            ("a contraction inside a quoted span", subject + "\n\nThe example says 'don't chnages' in the file.\n"),
+            ("a word with two apostrophes inside a quoted span", subject + "\n\nThe example says 'wouldn't've chnages' in the file.\n"),
+            ("an apostrophe next to a digit inside a quoted span", subject + "\n\nThe line quotes 'alu = 4'd3' and 'the ISCA'25 tset' in the file.\n"),
+            ("words glued to a double-quoted span", "Replace the\"old\"parser with the new one\n\nThe file gets one more line.\n"),
+            ("sized Verilog literals", subject + "\n\nUse 8'hFF instead of 8'h00, 8'sd5, 4'b1xxz or 32'hFFFF_FFFF.\nUse 1'b0?enable:disable there.\n"),
+            ("an empty quoted span", subject + "\n\n'' is printed when the '--vcd' flag is missing.\n"),
+            ("quoted spans next to a URL", subject + "\n\nSee https://example.com/'s '--vcd' flag and https://example.com/?x='y' for '--vcd'.\n"),
+            ("several URLs on a line", subject + "\n\nSee https://example.com/ and https://example.com/damn https://example.com/?x='y' first.\n"),
+            ("URLs with an apostrophe", subject + "\n\nSee 'https://example.com/a', https://example.com/Amdahl's_law or https://example.com/Ones'_complement for '--vcd'.\n"),
             # aspell rejects deadbeef and cafebabe, so a hash left in the text
             # fails the commit
             ("two commit hashes one character apart", subject + "\n\nIt reverts commit deadbeef1/commit cafebabe2 of the file.\n"),
             ("commit hashes next to symbols outside ASCII", subject + "\n\nSee commit deadbeef1\u2014commit cafebabe2, \u201ccommit deadbeef1\u201d and\n\u2018commit cafebabe2\u2019 in the file.\n"),
             ("a commit hash at the start of a sentence", subject + "\n\nCommit deadbeef1 changed the file.\n"),
             ("commit hashes after a quoted title", subject + "\n\nIt reverts commit \"Fix teh typo\" deadbeef1 and\ncommit 'Fix teh typo' " + "cafebabe" * 5 + "\n"),
+            ("a possessive after a commit hash that ends in a digit", subject + "\n\nIt reverts commit cd96c47's changes to the file.\n"),
+            ("a typographic possessive after a commit hash that ends in a digit", subject + "\n\nIt reverts commit cd96c47\u2019s changes to the file.\n"),
+            ("a possessive after a commit hash in the subject", "Revert commit cd96c47's changes\n\nThe file gets one more line.\n"),
         ]
         for what, message in cases:
             with self.subTest(what):
@@ -172,15 +202,28 @@ class SpellingTest(HookTest):
     def test_each_misspelling_is_reported(self):
         subject = "Add a line to the file"
         cases = [
+            ("a misspelled possessive in the subject", "Follow questoin's wording in the file\n\nThe file gets one more line.\n", "non-American English words: questoin"),
             ("a typo in a subject that looks like a trailer", "Closes: teh line of the file\n\nThe file gets one more line.\n", "non-American English words: teh"),
+            ("a misspelled possessive in the body", subject + "\n\nThe line follows the questoin's wording.\n", "non-American English words: questoin"),
+            ("a misspelled possessive after a longer word in the subject", "Check the output\n\nThe outpu's value is wrong.\n", "[line 3]"),
+            ("a misspelled possessive after a longer word in the body", subject + "\n\nFollow Verilator in the first example.\nFollow Verilat's warning in the second example.\n", "[line 4]"),
             ("a typo after a longer name that aspell skips", subject + "\n\nOpen trace.vcd.gz in the viewer.\nThe vcd size is small.\n", "[line 4]"),
             ("a typo after a comment and a trailer", subject + "\n\n# exmaple\nCloses: exmaple\nThe line has a tpyo in it.\n", "[line 5]"),
             ("a typo that aspell takes for a plural", subject + "\n\nThe line names two softwares.\n", "non-American English words: softwares"),
             ("a typo after a dot at the start of a line", subject + "\n\n.gitignroe gets one more line.\n", "non-American English words: gitignroe"),
+            ("a typo between two possessives", subject + "\n\nThe question's prediction and the defualt's results.\n", "non-American English words: defualt"),
+            ("a typo in the words between two possessives", subject + "\n\nThe default's value chnages the question's wording.\n", "non-American English words: chnages"),
+            ("a typo after a possessive with a letter outside ASCII", subject + "\n\nThe caf\u00e9's chnages affect users' files.\n", "non-American English words: chnages"),
+            ("a typo after a contraction with a letter outside ASCII", subject + "\n\nThe caf\u00e9'll chnage the users' files.\n", "non-American English words: chnage"),
+            ("a typo between two contractions", subject + "\n\nThe line doesn't chnage what the file isn't.\n", "non-American English words: chnage"),
+            ("a typo between 's and a contraction", subject + "\n\nDrop the 's of a word and teh typo, don't keep it.\n", "non-American English words: teh"),
+            ("a typo between two empty quoted spans", subject + "\n\n'' and teh '' are the same.\n", "non-American English words: teh"),
             ("a typo run on from a hash of hex letters", subject + "\n\nIt reverts commit defacedtpyo of the file.\n", "non-American English words: defacedtpyo"),
             ("a typo run on from a hash with digits", subject + "\n\nIt reverts commit 1a2b3c4tpyo of the file.\n", "non-American English words: tpyo"),
             ("a letter outside ASCII run on from a hash", subject + "\n\nIt reverts commit deadbeef\u00e9 of the file.\n", "non-American English words: deadbeef\u00e9"),
             ("a typo after a commit hash", subject + "\n\nIn commit 2fa9cfd feedbac from the hook went to the wrong file.\n", "non-American English words: feedbac"),
+            ("a typo after the possessive of commit", subject + "\n\nThe commit's feedbac is clear.\n", "non-American English words: feedbac"),
+            ("a typo after the typographic possessive of commit", subject + "\n\nThe commit\u2019s feedbac is clear.\n", "non-American English words: feedbac"),
             ("a typo of six hex letters after commit", subject + "\n\nThe commit addded a line to the file.\n", "non-American English words: addded"),
             ("a typo after recommit", subject + "\n\nPlease recommit feedbac today.\n", "non-American English words: feedbac"),
             ("a typo after pre_commit", subject + "\n\nCall pre_commit feedbac today.\n", "non-American English words: feedbac"),

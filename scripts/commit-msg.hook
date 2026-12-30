@@ -453,9 +453,11 @@ validate_commit_message() {
   # 12. Avoid abusive language in commit message content
 
   # Blank out comments, and trailers below the subject, to keep line numbers.
-  # Remove URLs.
+  # Remove URLs, even with an apostrophe (Amdahl's_law). Leave " -" before any
+  # other single quote, so that it can open a quotation or be part of 's.
   FULL_COMMIT_MSG=$(sed -E -e 's/^[[:space:]]*#.*//' -e "1!s/$TRAILER_REGEX.*//" \
-                    -e "s@${URL_REGEX#^}@@g" "$COMMIT_MSG_FILE")
+                    -e "s@(${URL_REGEX#^}[[:alnum:]])'[[:alnum:]_]@\1@g" \
+                    -e "s@${URL_REGEX#^}'@ -'@g" -e "s@${URL_REGEX#^}@@g" "$COMMIT_MSG_FILE")
 
   # Extended list of abusive words (case-insensitive). Adjust the list as
   # needed.
@@ -499,23 +501,33 @@ if chinese_chars:
   # The rules below need LC_ALL=C; otherwise macOS sed stops at invalid UTF-8.
   # A character outside ASCII is then two to four bytes, all \x80 or higher.
 
+  # Turn 's or ’s after a word into "-", but not in ('s/a/b/'), so aspell checks
+  # the word alone. Without "-", a typo ("commit's feedbac") looks like a hash.
+  POSSESSIVE="s/([^[:space:](={[,$])('|’)s(_*([^'[:alnum:]_]|$))/\1-\3/g"
+
   # A non-word character: ASCII except [[:alnum:]_], or a symbol such as ° or —
   # (U+0080 to U+00BF, or from U+2000 on), but not a letter such as é.
   NON_WORD=$'[^[:alnum:]_\x80-\xff]|[\xc2\xe2-\xf4][\x80-\xbf]+'
+
+  # Quotations in single quotes, also several in a row. An apostrophe between
+  # two letters or digits (don't, ISCA'25) does not open or close one.
+  SINGLE_QUOTED_SPAN="s/(^|$NON_WORD)('([^']|[[:alnum:]]('[[:alnum:]])+)*'($NON_WORD|$))+/\1\5/g"
 
   # Replace "commit <hash>" with "commit", also several in a row. sed -E has no
   # portable \b, so match the characters around it and put them back.
   COMMIT_HASH="s/(^|$NON_WORD)([Cc]ommit[[:space:]]+[0-9a-fA-F]{7,40}($NON_WORD|$))+/\1commit\3/g"
 
   # Use aspell to list misspelled words according to American English, ignoring
-  # quoted text.
+  # quoted text and sized Verilog literals such as 8'hFF.
   MISSPELLED_WORDS=
   if [ -n "$ASPELL" ]; then
     # Per line, aspell -a prints misspellings (# or ?) and an empty line, for
     # awk to count. ^ and --mode=url keep aspell from reading commands or nroff.
     MISSPELLED_WORDS=$(set -o pipefail; echo "$FULL_COMMIT_MSG" | LC_ALL=C sed -E \
       -e "s/^  .*//" \
-      -e "s/(['\"][^'\"]*['\"])//g" \
+      -e "$POSSESSIVE" \
+      -e "s/[0-9]+'[sS]?[bodhBODH][0-9a-fA-F_xXzZ]+//g" \
+      -e "s/\"[^\"]*\"/ /g" -e "s/''//g" -e "$SINGLE_QUOTED_SPAN" \
       -e "$COMMIT_HASH" \
       -e "s/^/^/" | \
       "$ASPELL" -a --mode=url --dont-suggest --lang=en --encoding=utf-8 --home-dir="$SCRIPTS_DIR" --personal=aspell-pws | \
