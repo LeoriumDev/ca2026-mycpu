@@ -55,7 +55,7 @@ class Repo:
     def run(self, *argv, **kw):
         # start_new_session: without a terminal, the hook refuses a message instead of asking
         return subprocess.run(argv, cwd=self.dir, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True, start_new_session=True, **kw)
+                              stderr=subprocess.PIPE, encoding="utf-8", errors="replace", start_new_session=True, **kw)
 
     def git(self, *args, **kw):
         return self.run("git", *args, **kw)
@@ -69,8 +69,8 @@ class Repo:
         self.write("f", f"line {len(os.listdir(self.dir))} {self.git('rev-parse', 'HEAD').stdout[:7]}\n")
         self.git("add", "f")
         path = os.path.join(self.dir, ".msg")
-        with open(path, "w") as f:
-            f.write(message)
+        with open(path, "wb") as f:
+            f.write(message.encode())
         off = [] if hooks else ["-c", "core.hooksPath=/dev/null"]
         return self.git(*off, "commit", "-q", *flags, "-F", path)
 
@@ -157,6 +157,12 @@ class SpellingTest(HookTest):
             ("typos in a comment and a trailer", subject + "\n\nThe file gets one more line.\n\n# exmaple\nCloses: exmaple\n"),
             ("two double-quoted spans", subject + "\n\nRename the \"teh\" and \"tset\" entries in the table.\n"),
             ("a quoted span in the subject", "Fix typo 'recieve' in the parser\n\nThe file gets one more line.\n"),
+            # aspell rejects deadbeef and cafebabe, so a hash left in the text
+            # fails the commit
+            ("two commit hashes one character apart", subject + "\n\nIt reverts commit deadbeef1/commit cafebabe2 of the file.\n"),
+            ("commit hashes next to symbols outside ASCII", subject + "\n\nSee commit deadbeef1\u2014commit cafebabe2, \u201ccommit deadbeef1\u201d and\n\u2018commit cafebabe2\u2019 in the file.\n"),
+            ("a commit hash at the start of a sentence", subject + "\n\nCommit deadbeef1 changed the file.\n"),
+            ("commit hashes after a quoted title", subject + "\n\nIt reverts commit \"Fix teh typo\" deadbeef1 and\ncommit 'Fix teh typo' " + "cafebabe" * 5 + "\n"),
         ]
         for what, message in cases:
             with self.subTest(what):
@@ -171,6 +177,14 @@ class SpellingTest(HookTest):
             ("a typo after a comment and a trailer", subject + "\n\n# exmaple\nCloses: exmaple\nThe line has a tpyo in it.\n", "[line 5]"),
             ("a typo that aspell takes for a plural", subject + "\n\nThe line names two softwares.\n", "non-American English words: softwares"),
             ("a typo after a dot at the start of a line", subject + "\n\n.gitignroe gets one more line.\n", "non-American English words: gitignroe"),
+            ("a typo run on from a hash of hex letters", subject + "\n\nIt reverts commit defacedtpyo of the file.\n", "non-American English words: defacedtpyo"),
+            ("a typo run on from a hash with digits", subject + "\n\nIt reverts commit 1a2b3c4tpyo of the file.\n", "non-American English words: tpyo"),
+            ("a letter outside ASCII run on from a hash", subject + "\n\nIt reverts commit deadbeef\u00e9 of the file.\n", "non-American English words: deadbeef\u00e9"),
+            ("a typo after a commit hash", subject + "\n\nIn commit 2fa9cfd feedbac from the hook went to the wrong file.\n", "non-American English words: feedbac"),
+            ("a typo of six hex letters after commit", subject + "\n\nThe commit addded a line to the file.\n", "non-American English words: addded"),
+            ("a typo after recommit", subject + "\n\nPlease recommit feedbac today.\n", "non-American English words: feedbac"),
+            ("a typo after pre_commit", subject + "\n\nCall pre_commit feedbac today.\n", "non-American English words: feedbac"),
+            ("a typo after commit with a letter outside ASCII before it", subject + "\n\nFix \u00e9commit feedbac today.\n", "non-American English words: feedbac"),
             ("a typo after a quoted span and two spaces", subject + "\n\n'foo'  chnages the file.\n", "non-American English words: chnages"),
             ("a typo between two double-quoted spans", subject + "\n\nThe \"foo\" line chnages the \"bar\" line.\n", "non-American English words: chnages"),
             ("a typo in a line that starts with one space", subject + "\n\n * The line has a tpyo in it.\n", "non-American English words: tpyo"),

@@ -496,16 +496,27 @@ if chinese_chars:
     add_warning 1 "Commit message appears to be written in Chinese: $CHINESE_TEXT"
   fi
 
+  # The rules below need LC_ALL=C; otherwise macOS sed stops at invalid UTF-8.
+  # A character outside ASCII is then two to four bytes, all \x80 or higher.
+
+  # A non-word character: ASCII except [[:alnum:]_], or a symbol such as ° or —
+  # (U+0080 to U+00BF, or from U+2000 on), but not a letter such as é.
+  NON_WORD=$'[^[:alnum:]_\x80-\xff]|[\xc2\xe2-\xf4][\x80-\xbf]+'
+
+  # Replace "commit <hash>" with "commit", also several in a row. sed -E has no
+  # portable \b, so match the characters around it and put them back.
+  COMMIT_HASH="s/(^|$NON_WORD)([Cc]ommit[[:space:]]+[0-9a-fA-F]{7,40}($NON_WORD|$))+/\1commit\3/g"
+
   # Use aspell to list misspelled words according to American English, ignoring
   # quoted text.
   MISSPELLED_WORDS=
   if [ -n "$ASPELL" ]; then
     # Per line, aspell -a prints misspellings (# or ?) and an empty line, for
     # awk to count. ^ and --mode=url keep aspell from reading commands or nroff.
-    MISSPELLED_WORDS=$(set -o pipefail; echo "$FULL_COMMIT_MSG" | sed -E \
+    MISSPELLED_WORDS=$(set -o pipefail; echo "$FULL_COMMIT_MSG" | LC_ALL=C sed -E \
       -e "s/^  .*//" \
       -e "s/(['\"][^'\"]*['\"])//g" \
-      -e "s/\bcommit[[:space:]]+[0-9a-fA-F]{7,40}\b/commit/g" \
+      -e "$COMMIT_HASH" \
       -e "s/^/^/" | \
       "$ASPELL" -a --mode=url --dont-suggest --lang=en --encoding=utf-8 --home-dir="$SCRIPTS_DIR" --personal=aspell-pws | \
       awk '/^$/ { line++ } /^[#?]/ { print line + 1, $2 }') || {
